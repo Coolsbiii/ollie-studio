@@ -1,7 +1,13 @@
-"""Motion: camera push-in with handheld sway, thrust stroke, damped body jiggle."""
+"""Motion: camera push-in with handheld sway + impact jolt, part-based piston and jiggle.
+
+Beat convention: phase p = ((t - hit_phase * period) / period) % 1.
+`piston(p)` peaks (+1, full thrust) at p = HIT_AT = 0.25, so impacts land at
+t = (hit_phase + HIT_AT) * period + k * period. Jiggle clocks start at HIT_AT.
+"""
 import numpy as np
 
 TWO_PI = 2.0 * np.pi
+HIT_AT = 0.25
 
 
 def smooth(x):
@@ -9,32 +15,44 @@ def smooth(x):
     return x * x * (3.0 - 2.0 * x)
 
 
-def stroke_curve(p):
-    """1.0 at impact (p=0), fast decay across the beat, 0 at p->1."""
-    decay = 0.22
-    return float((np.exp(-p / decay) - np.exp(-1.0 / decay)) / (1.0 - np.exp(-1.0 / decay)))
-
-
-def jiggle_curve(p, hz, decay, period):
-    """Damped sine after impact; p is 0..1 through the beat."""
-    tau = p * period
-    return float(np.exp(-tau / decay) * np.sin(TWO_PI * hz * tau))
-
-
 def beat_phase(t, period, hit_phase):
     return ((t - hit_phase * period) / period) % 1.0
 
 
-def camera_maps(w, h, t, dur, cam):
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+def piston(p):
+    """Signed stroke: +1 full thrust at p=0.25, -1 retract at p=0.75, sharpened."""
+    return float(np.sign(np.sin(TWO_PI * p)) * abs(np.sin(TWO_PI * p)) ** 0.7)
+
+
+def jiggle(p, hz, decay, period):
+    """Damped sine measured from the hit (p is phase; clock offset by HIT_AT)."""
+    tau = ((p - HIT_AT) % 1.0) * period
+    return float(np.exp(-tau / decay) * np.sin(TWO_PI * hz * tau))
+
+
+def camera_maps(w, h, t, spec, xx, yy):
+    cam = spec["camera"]
+    beat = spec["beat"]
+    axis = np.asarray(spec["axis"], dtype=np.float32)
+    axis = axis / np.linalg.norm(axis)
+    perp = np.array([-axis[1], axis[0]], dtype=np.float32)
     cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
-    u = min(max(t / dur, 0.0), 1.0)
+    u = min(max(t / spec["duration"], 0.0), 1.0)
     zoom = cam["zoom_from"] + (cam["zoom_to"] - cam["zoom_from"]) * smooth(u)
     dx = cam["drift"][0] * (u - 0.5)
     dy = cam["drift"][1] * (u - 0.5)
     hh = cam["handheld_px"]
     sx = hh * (np.sin(TWO_PI * 0.23 * t + 0.7) + 0.6 * np.sin(TWO_PI * 0.41 * t + 2.1))
     sy = hh * (np.sin(TWO_PI * 0.19 * t + 1.9) + 0.6 * np.sin(TWO_PI * 0.37 * t + 0.3))
+    jolt = cam.get("jolt_px", 0.0)
+    if jolt:
+        p = beat_phase(t, beat["period"], beat["hit_phase"])
+        tau = ((p - HIT_AT) % 1.0) * beat["period"]
+        lift = jolt * np.exp(-tau / 0.045) * np.cos(TWO_PI * 7.0 * tau)
+        dx += axis[0] * lift
+        dy += axis[1] * lift
+        sx += perp[0] * lift * 0.35
+        sy += perp[1] * lift * 0.35
     roll = np.deg2rad(cam["roll_deg"]) * np.sin(TWO_PI * 0.11 * t)
     cr, sr = float(np.cos(roll)), float(np.sin(roll))
     px = xx - cx - dx - sx
@@ -44,28 +62,37 @@ def camera_maps(w, h, t, dur, cam):
     return (cx + rx / zoom).astype(np.float32), (cy + ry / zoom).astype(np.float32)
 
 
-def displacement(w, h, t, spec, masks):
-    """Per-pixel source displacement (dx, dy) in pixels plus sheen strength."""
+def displacement(t, spec, ctx):
+    """Sum part fields: thrust along axis, jiggle, radial swell, shear, jaw drop."""
     axis = np.asarray(spec["axis"], dtype=np.float32)
     axis = axis / np.linalg.norm(axis)
     perp = np.array([-axis[1], axis[0]], dtype=np.float32)
-    beat, mo = spec["beat"], spec["motion"]
+    beat = spec["beat"]
     period = beat["period"]
-    p = beat_phase(t, period, beat["hit_phase"])
-    s = stroke_curve(p)
-    j = jiggle_curve(p, mo["jiggle_hz"], mo["jiggle_decay"], period)
-    pd = beat_phase(t - mo["face_delay"], period, beat["hit_phase"])
-    sd = 0.6 * stroke_curve(pd) + 0.4 * jiggle_curve(pd, mo["jiggle_hz"], mo["jiggle_decay"], period)
-    mh = masks["hips"]
-    mf = masks["face"]
-    ang = 0.0
-    if "hips" in masks:
-        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-        cx = spec["regions"]["hips"]["center"][0] * (w - 1)
-        cy = spec["regions"]["hips"]["center"][1] * (h - 1)
-        proj = (xx - cx) * perp[0] + (yy - cy) * perp[1]
-        ang = proj * mh * (mo["squash"] * 0.02 * j)
-    along = (mo["stroke_px"] * mh * s + mo["jiggle_px"] * mh * j + mo["face_px"] * mf * sd)
-    dx = axis[0] * along + perp[0] * ang
-    dy = axis[1] * along + perp[1] * ang
-    return dx.astype(np.float32), dy.astype(np.float32), s, axis
+    xx, yy = ctx["xx"], ctx["yy"]
+    dx = np.zeros_like(xx)
+    dy = np.zeros_like(xx)
+    for name, part in spec["parts"].items():
+        mask, cx, cy = ctx["parts"][name]
+        p = beat_phase(t - part.get("lag", 0.0), period, beat["hit_phase"])
+        s = piston(p)
+        j = jiggle(p, part.get("hz", 4.2), part.get("decay", 0.22), period)
+        along = part.get("translate", 0.0) * s + part.get("jiggle_px", 0.0) * j
+        if along:
+            dx += axis[0] * along * mask
+            dy += axis[1] * along * mask
+        if part.get("shear", 0.0):
+            proj = (xx - cx) * perp[0] + (yy - cy) * perp[1]
+            sw = proj * mask * (part["shear"] * j)
+            dx += perp[0] * sw
+            dy += perp[1] * sw
+        if part.get("radial", 0.0):
+            grow = mask * (part["radial"] * j)
+            dx += (xx - cx) * grow
+            dy += (yy - cy) * grow
+        if part.get("jaw", 0.0):
+            open_ph = ((t - beat["hit_phase"] * period) / (period * 2.0)) % 1.0
+            opening = 0.5 - 0.5 * np.cos(TWO_PI * open_ph)
+            dy += part["jaw"] * opening * mask
+    glide = piston(beat_phase(t, period, beat["hit_phase"]))
+    return dx.astype(np.float32), dy.astype(np.float32), glide

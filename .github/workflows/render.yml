@@ -30,7 +30,7 @@ jobs:
           SHOT="${{ github.event.inputs.shot || 'shots/psylocke-01.json' }}"
           NAME=$(basename "$SHOT" .json)
           python -m studio.render "$SHOT"
-          python -m studio.sheet "out/$NAME.mp4" "out/$NAME-sheet.jpg" "0.18,0.181,0.20,0.24"
+          python -m studio.sheet "out/$NAME.mp4" "out/$NAME-sheet.jpg" "0.05,0.30,0.34,0.45"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:

@@ -1,4 +1,4 @@
-"""Render a shot: plate still -> motion + post stack -> H.264 mp4 with synced audio.
+"""Render a shot: plate still -> layered motion + post stack -> H.264 mp4 with synced audio.
 
     python -m studio.render shots/psylocke-01.json
 """
@@ -10,21 +10,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import audio, config, masks as masklib, motion, post
+from . import audio, config, masks as masklib, motion, plate as platelib, post
 
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-ExtraLight.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 )
-
-
-def load_plate(path, w, h):
-    bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
-    if bgr is None:
-        raise SystemExit(f"plate not readable: {path}")
-    if bgr.shape[1] != w or bgr.shape[0] != h:
-        bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 
 
 def watermark_alpha(w, h, wm):
@@ -37,10 +28,7 @@ def watermark_alpha(w, h, wm):
     text, spacing = wm["text"], float(wm["spacing"])
     advances = [font.getlength(ch) + spacing for ch in text]
     width = sum(advances) - spacing
-    if wm.get("corner", "right") == "left":
-        x = wm["margin"]
-    else:
-        x = w - wm["margin"] - width
+    x = wm["margin"] if wm.get("corner", "right") == "left" else w - wm["margin"] - width
     y = h - wm["margin"] - int(wm["size"])
     for ch, adv in zip(text, advances):
         draw.text((x, y), ch, fill=255, font=font)
@@ -48,22 +36,40 @@ def watermark_alpha(w, h, wm):
     return (np.asarray(img, dtype=np.float32) / 255.0) * float(wm["opacity"])
 
 
-def render_frame(t, plate, hi, maps_ctx, spec, masks, rng, wm_alpha, vig):
+def build_ctx(spec, w, h):
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    parts = {}
+    for name, part in spec["parts"].items():
+        m = masklib.gaussian_mask((h, w), part["center"], part["sigma"])
+        parts[name] = (m, part["center"][0] * (w - 1), part["center"][1] * (h - 1))
+    cr, cb = post.chroma_maps(w, h, spec["post"]["chroma"])
+    body_mask = parts.get("hips", next(iter(parts.values())))[0]
+    return {
+        "xx": xx, "yy": yy, "parts": parts, "body_mask": body_mask,
+        "chroma_r": cr, "chroma_b": cb,
+        "particles": post.make_particles(spec["particles"]["count"], spec["seed"]),
+    }
+
+
+def render_frame(t, plate, hi, ctx, spec, rng, wm_alpha, vig):
     w, h = spec["width"], spec["height"]
-    cam_x, cam_y = motion.camera_maps(w, h, t, spec["duration"], spec["camera"])
-    dx, dy, s, axis = motion.displacement(w, h, t, spec, masks)
+    cam_x, cam_y = motion.camera_maps(w, h, t, spec, ctx["xx"], ctx["yy"])
+    dx, dy, glide = motion.displacement(t, spec, ctx)
     map_x, map_y = (cam_x - dx).astype(np.float32), (cam_y - dy).astype(np.float32)
     frame = cv2.remap(plate, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-    slide = spec["motion"]["sheen_slide"] * s
+    axis = np.asarray(spec["axis"], dtype=np.float32)
+    axis = axis / np.linalg.norm(axis)
+    mo = spec["motion"]
+    slide = mo["sheen_slide"] * glide
     sx, sy = (map_x - axis[0] * slide).astype(np.float32), (map_y - axis[1] * slide).astype(np.float32)
-    sheen = cv2.remap(hi, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101) * masks["hips"]
-    frame = frame + sheen[..., None] * spec["motion"]["sheen"] * np.array([1.0, 0.93, 0.88], dtype=np.float32)
+    sheen = cv2.remap(hi, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101) * ctx["body_mask"]
+    frame = frame + sheen[..., None] * mo["sheen"] * np.array([1.0, 0.93, 0.88], dtype=np.float32)
     p = spec["particles"]
-    frame = post.add_particles(frame, maps_ctx["particles"], t, p["color"], p["opacity"])
+    frame = post.add_particles(frame, ctx["particles"], t, p["color"], p["opacity"])
     frame = post.bloom(frame, spec["post"]["bloom"])
     ps = spec["post"]
     frame = post.grade(frame, ps["saturation"], ps["contrast"])
-    frame = post.chroma_split(frame, maps_ctx["chroma_r"], maps_ctx["chroma_b"])
+    frame = post.chroma_split(frame, ctx["chroma_r"], ctx["chroma_b"])
     frame = frame * vig
     frame = post.add_grain(frame, rng, ps["grain"])
     frame = frame * (1.0 - wm_alpha[..., None]) + wm_alpha[..., None] * 0.98
@@ -75,16 +81,12 @@ def main():
     w, h = spec["width"], spec["height"]
     fps, dur = spec["fps"], spec["duration"]
     total = int(round(dur * fps))
-    plate = load_plate(spec["plate"], w, h)
-    masks = masklib.build_masks((h, w), spec["regions"])
+    plate = platelib.load_plate(spec["plate"], w, h)
+    if spec.get("clean_plate"):
+        plate = platelib.clean_watermark(plate, **spec["clean_plate"])
+    ctx = build_ctx(spec, w, h)
     gray = plate @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
     hi = np.clip((gray - 0.78) / 0.22, 0.0, 1.0).astype(np.float32)
-    cr, cb = post.chroma_maps(w, h, spec["post"]["chroma"])
-    ctx = {
-        "chroma_r": cr,
-        "chroma_b": cb,
-        "particles": post.make_particles(spec["particles"]["count"], spec["seed"]),
-    }
     wm_alpha = watermark_alpha(w, h, spec["watermark"])
     vig = post.vignette_mask(w, h, spec["post"]["vignette"])
     out = Path(spec["out"])
@@ -108,7 +110,7 @@ def main():
     for i in range(total):
         t = i / fps
         rng = np.random.default_rng(spec["seed"] * 100003 + i)
-        frame = render_frame(t, plate, hi, ctx, spec, masks, rng, wm_alpha, vig)
+        frame = render_frame(t, plate, hi, ctx, spec, rng, wm_alpha, vig)
         proc.stdin.write(frame.tobytes())
         if i % 30 == 0 or i == total - 1:
             print(f"[render] {i + 1}/{total} t={t:.2f}s", flush=True)
