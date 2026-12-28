@@ -20,12 +20,12 @@ DEFAULTS = {
         "face": {"center": [0.87, 0.17], "sigma": [0.065, 0.085]},
     },
     "motion": {
-        "stroke_px": 7.0, "jiggle_px": 5.0, "jiggle_hz": 4.2, "jiggle_decay": 0.22,
-        "face_px": 1.6, "face_delay": 0.12, "squash": 1.0, "sheen_slide": 6.0, "sheen": 0.35,
+        "stroke_px": 10.0, "jiggle_px": 7.0, "jiggle_hz": 4.2, "jiggle_decay": 0.22,
+        "face_px": 2.2, "face_delay": 0.12, "squash": 1.3, "sheen_slide": 6.0, "sheen": 0.2,
     },
     "particles": {"count": 38, "color": [1.0, 0.78, 0.32], "opacity": 0.18},
-    "post": {"bloom": 1.0, "chroma": 0.0012, "grain": 0.014, "vignette": 0.28,
-             "saturation": 1.06, "contrast": 0.06},
+    "post": {"bloom": 0.5, "chroma": 0.0012, "grain": 0.013, "vignette": 0.28,
+             "saturation": 1.04, "contrast": 0.03},
     "audio": {"enabled": True, "wet_db": -9.0, "thump_db": -11.0, "air_db": -34.0, "breath_db": -27.0},
 }
 
