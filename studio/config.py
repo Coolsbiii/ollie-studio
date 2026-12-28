@@ -11,7 +11,7 @@ DEFAULTS = {
     "seed": 1,
     "width": 1280,
     "height": 720,
-    "watermark": {"text": "OL.LIE", "opacity": 0.55, "margin": 28, "size": 30, "spacing": 5},
+    "watermark": {"text": "OL.LIE", "opacity": 0.55, "margin": 34, "size": 26, "spacing": 4, "corner": "left"},
     "camera": {"zoom_from": 1.0, "zoom_to": 1.06, "drift": [10.0, -4.0], "handheld_px": 2.2, "roll_deg": 0.4},
     "beat": {"period": 0.75, "hit_phase": 0.18},
     "axis": [0.95, 0.31],

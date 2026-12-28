@@ -8,7 +8,7 @@ TWO_PI = 2.0 * np.pi
 def bloom(rgb, strength):
     h, w = rgb.shape[:2]
     small = cv2.resize(rgb, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
-    bright = np.clip((small - 0.70) / 0.30, 0.0, 1.0)
+    bright = np.clip((small - 0.76) / 0.24, 0.0, 1.0)
     tight = cv2.GaussianBlur(bright, (0, 0), 2.5)
     wide = cv2.GaussianBlur(bright, (0, 0), 8.0)
     glow = cv2.resize(tight * 0.65 + wide * 0.35, (w, h), interpolation=cv2.INTER_CUBIC)

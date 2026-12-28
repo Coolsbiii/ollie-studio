@@ -36,7 +36,11 @@ def watermark_alpha(w, h, wm):
     draw = ImageDraw.Draw(img)
     text, spacing = wm["text"], float(wm["spacing"])
     advances = [font.getlength(ch) + spacing for ch in text]
-    x = w - wm["margin"] - (sum(advances) - spacing)
+    width = sum(advances) - spacing
+    if wm.get("corner", "right") == "left":
+        x = wm["margin"]
+    else:
+        x = w - wm["margin"] - width
     y = h - wm["margin"] - int(wm["size"])
     for ch, adv in zip(text, advances):
         draw.text((x, y), ch, fill=255, font=font)
