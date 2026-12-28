@@ -1,0 +1,46 @@
+name: render
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      shot:
+        description: shot json to render
+        default: shots/psylocke-01.json
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: System deps
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-extra
+      - name: Python deps
+        run: pip install -q numpy opencv-python-headless pillow
+      - name: Render
+        run: |
+          SHOT="${{ github.event.inputs.shot || 'shots/psylocke-01.json' }}"
+          NAME=$(basename "$SHOT" .json)
+          python -m studio.render "$SHOT"
+          python -m studio.sheet "out/$NAME.mp4" "out/$NAME-sheet.jpg" "0.18,0.181,0.20,0.24"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-${{ env.NAME }}
+          path: |
+            out/${{ env.NAME }}.mp4
+            out/${{ env.NAME }}-sheet.jpg
+      - name: Publish to latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "latest" --notes "Latest studio render" --prerelease
+          gh release upload latest "out/${{ env.NAME }}.mp4" "out/${{ env.NAME }}-sheet.jpg" --clobber
